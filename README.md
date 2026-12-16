@@ -6,7 +6,7 @@
 ![Redis](https://img.shields.io/badge/Redis-7-DC382D?style=flat-square&logo=redis&logoColor=white)
 ![Kafka](https://img.shields.io/badge/Kafka-3.9-231F20?style=flat-square&logo=apachekafka)
 ![Docker](https://img.shields.io/badge/Docker-Testcontainers-2496ED?style=flat-square&logo=docker&logoColor=white)
-![Tests](https://img.shields.io/badge/JUnit%20tests-25%20passed-2ea44f?style=flat-square)
+![Tests](https://img.shields.io/badge/JUnit%20tests-26%20passed-2ea44f?style=flat-square)
 ![Level](https://img.shields.io/badge/scope-learning%20lab-orange?style=flat-square)
 
 요즘 레포가 거의 다 스테이블코인이었습니다. [KRWS](https://github.com/Andrewpark-hub/krw-stablecoin-lab)에 단계를 하나씩 쌓고, 동결 권한으로 논문을 쓰다 보니 두 달 동안 Solidity만 만졌습니다. 그러다 보니 다른 것도 해 보고 싶어졌습니다. 증권사 IT로 가고 싶은데 정작 증권사 시스템의 제일 기본인 "주문이 들어와서 체결되고 돈이 오가는 과정"은 한 번도 코드로 짜 본 적이 없었거든요. 그래서 이번엔 블록체인 없이 **주문 접수, 호가창 매칭, 정정과 취소, T+2 결제**까지 Spring Boot로 만들어 봤습니다. DB는 PostgreSQL, 현재가와 중복 주문 막기는 Redis, 체결 통보는 Outbox 패턴을 거쳐 Kafka로 보내고, 테스트는 Testcontainers로 이 셋을 진짜 Docker 컨테이너로 띄워서 돌립니다. JUnit 테스트 25개가 통과합니다.
@@ -123,12 +123,42 @@ sequenceDiagram
 >
 > **해결 방안**: 종목을 10개 만들고 주문을 종목마다 하나씩 넣도록 테스트를 바꿨다. 이러면 종목 잠금은 서로 안 겹치고, 같은 계좌의 돈을 동시에 쓰는 것만 남는다. 다시 계좌 잠금을 지우고 돌리니 세 번 다 `expected: 5 but was: 10`으로 깨졌고, 잠금을 되돌리면 통과한다. 잠금을 테스트할 때는 "다른 잠금이 대신 막아 주고 있지 않은지"부터 봐야 한다는 걸 알게 됐다.
 
+> **문제 상황: 동시 요청이 16개를 넘자 서버가 30초씩 멈췄다**
+>
+> **원인 분석**: 서버를 띄우고 주문 5,000건으로 부하를 걸어 봤다(아래 "부하 측정"). 동시 요청 8개까지는 괜찮았는데 16개부터 요청이 30초 동안 멈췄다가 `Connection is not available`로 실패했다. 멈춘 순간에 스레드 덤프를 떠 보니 커넥션 10개를 하나씩 쥔 요청 10개가 전부 `TradeExecutedPublisher.onTrade` 안에서 커넥션을 하나 더 기다리고 있었다. 체결 통보는 커밋 뒤(`AFTER_COMMIT`)에 새 트랜잭션(`REQUIRES_NEW`)을 여는데, 이 시점에는 주문 트랜잭션의 커넥션을 아직 돌려주기 전이었다. 그래서 요청 하나가 커넥션 두 개를 쓰고, 동시 요청이 커넥션 수를 넘으면 모두가 서로를 기다렸다.
+>
+> **해결 방안**: 통보 보내는 일을 주문 스레드가 아니라 outbox 스레드 하나(`OutboxConfig`)에 넘겼다. 주문 스레드는 커밋하고 바로 커넥션을 돌려주고, outbox 스레드는 커넥션을 하나만 쓴다. 스레드를 하나로 둔 건 체결된 순서대로 보내려고 해서다. 커넥션을 2개로 줄이고 체결 40건을 8개 스레드로 동시에 일으키는 테스트(`ConnectionPoolTest`)를 만들었는데, 고치기 전에는 3초 만에 `CannotCreateTransactionException`으로 깨지고 고친 뒤에는 통과한다. 통보가 따로 나가게 되면서, 체결 직후 현재가와 `published`를 바로 확인하던 테스트 두 개는 잠깐 기다렸다가 확인하도록 바꿨다.
+
+---
+
+## 부하 측정
+
+맥북 M2 Pro 한 대에 서버와 PostgreSQL, Redis, Kafka를 같이 띄우고 [`loadtest/LoadTest.java`](loadtest/LoadTest.java)로 쟀다(2026-12-16). 매수 계좌와 매도 계좌를 50개씩 만들고, 종목 10개에 70,000원 1주 주문을 매수와 매도로 번갈아 보낸다. 그래서 주문 둘 중 하나는 들어오자마자 체결되고 아웃박스와 Kafka 통보까지 지나간다. 주문 5,000건을 세 번씩 돌렸다(고치기 전 16개, 50개는 한 번).
+
+| 동시 요청 | 고치기 전 | 고친 뒤 |
+| --- | --- | --- |
+| 1개 | 초당 약 144건, p95 12.5ms | 초당 384~438건, p95 3.3~3.9ms |
+| 8개 | 초당 843~871건, p95 18ms | 초당 1,358~1,434건, p95 9.1~9.6ms |
+| 16개 | 요청이 30초씩 멈췄다가 실패 | 초당 1,514~1,577건, p95 15ms |
+| 50개 | 1분 동안 126건만 처리하고 그중 75건 실패 | 초당 1,489~1,616건, p95 41~52ms, 실패 0 |
+
+고친 뒤 빨라진 건 Kafka 전송을 주문 응답에서 뺐기 때문이기도 하다. 대신 통보가 늦어졌다. outbox 스레드 하나가 초당 약 125건씩 보내서, 동시 8개로 체결 2,500건을 낸 실험에서는 측정이 끝났을 때 약 2,000건이 아직 안 나가 있었다.
+
+```bash
+docker compose -p loadtest up -d
+./gradlew bootJar && java -jar build/libs/stock-order-settlement-lab-0.1.0.jar
+# 다른 터미널에서: 종목 수, 동시 요청 수, 주문 수, 실행 이름
+java loadtest/LoadTest.java 10 8 5000 run1
+sh loadtest/reset.sh   # 다음 측정 전에 표 비우기
+```
+
 ---
 
 ## 그리고, 아직 안 된 것
 
 - **결제 전 주식과 돈을 못 쓴다.** 실제 증권사는 오늘 산 주식을 결제 전에 팔 수 있고, 판 돈(D+2 예수금)으로 바로 다른 주식을 살 수 있다. 여기서는 결제가 끝나야 쓸 수 있다.
-- **Kafka 통보가 유실될 수 있다.** 커밋이 끝나고 Kafka로 보내기 직전에 서버가 죽으면 체결은 있는데 통보는 안 나간다. 주문과 같은 트랜잭션에 "보낼 메시지" 테이블을 두고 따로 보내는 방식(outbox 패턴)이 필요하다고 읽었는데 아직 안 해 봤다.
+- **체결이 몰리면 통보가 늦다.** 통보는 주문과 같은 트랜잭션에 저장한 아웃박스 행을 outbox 스레드 하나가 초당 약 125건씩 보낸다. 서버가 죽어도 안 나간 행은 2초마다 다시 보내서 유실은 없지만, 체결이 그보다 많으면 통보가 계속 밀린다. 여러 건을 묶어 보내거나 Kafka 응답을 한 건씩 기다리지 않게 바꿔 봐야 한다.
+- **서버를 여러 대 띄우는 경우는 생각 안 했다.** 아웃박스 재전송이 서버마다 돌면 같은 통보를 여러 번 보낼 수 있다(컨슈머가 중복은 건너뛴다). 분산 락은 없다.
 - **데드락이 날 수 있을 것 같다.** 잠금 순서를 종목, 주문한 계좌, 상대 계좌로 정했는데, 서로 다른 종목에서 두 계좌가 엇갈려 체결되면 상대 계좌를 반대 순서로 잠글 수 있다. PostgreSQL이 하나를 끊어 주긴 하지만 재시도가 없다. 아직 재현해 보지는 못했다.
 - 영업일 계산은 주말만 건너뛰고 공휴일은 모른다.
 - 수수료, 증권거래세, 호가 단위, 상하한가, 시장가 주문이 없다.
@@ -198,14 +228,16 @@ src/main/java/lab/stock
 ├── account/                       # 계좌, 보유 종목, 입금, 입고
 ├── stock/                         # 종목 등록, 호가창 조회
 ├── order/                         # 주문, 매칭, 정정, 취소, 주문키(Redis)
-├── execution/                     # 체결, 커밋 뒤 Redis, Kafka 발행, 체결 통보 컨슈머
+├── execution/                     # 체결, 아웃박스, outbox 스레드가 Redis·Kafka 발행, 체결 통보 컨슈머
 ├── settlement/                    # T+2 영업일 계산, 결제
 ├── audit/                         # 감사 로그
 └── web/                           # 400/404/409 응답
 src/test/java/lab/stock
 ├── TestInfra.java                 # Testcontainers, 날짜 고정 Clock (2026-12-08)
-├── OrderFlowTest.java             # 21개
+├── OrderFlowTest.java             # 23개
+├── ConnectionPoolTest.java        # 1개, 커넥션 2개로 체결 40건 동시에
 └── BusinessDaysTest.java          # 2개
+loadtest/                          # 부하 측정 (LoadTest.java, reset.sh)
 docker-compose.yml
 ```
 
@@ -213,7 +245,8 @@ docker-compose.yml
 
 - 매수 주문을 넣는 순간 돈이 빠져나가는 줄 알았는데, 실제로는 "묶어 두기"와 "빠져나가기"가 이틀 차이로 따로 일어난다. 그래서 계좌에 숫자가 두 개(`cash`, `cashOnHold`) 필요했다.
 - 잠금은 "어디에 거는지"만큼 "어떤 순서로 거는지"가 중요했다. 순서 때문에 테스트가 거짓으로 통과했다.
-- 다음에는 outbox 패턴으로 Kafka 유실을 막아 보고, 결제 전 매도(D+2 예수금)를 넣어 보고 싶다.
+- 테스트는 다 통과했는데 부하를 걸자 처음 보는 문제가 나왔다. 커밋 뒤에 도는 코드도 아직 원래 트랜잭션의 커넥션을 쥐고 있다는 건 스레드 덤프를 보고서야 알았다.
+- 다음에는 통보를 묶어 보내서 밀리지 않게 하고, 결제 전 매도(D+2 예수금)를 넣어 보고 싶다.
 
 *이 저장소는 공부하면서 만든 것이라 틀린 부분이 있을 수 있습니다.*
 
@@ -236,10 +269,24 @@ Almost all of my recent repos were about stablecoins. I kept adding stages to [K
 
 > **The concurrency test still passed after I removed the account lock.** The first version sent ten buy orders for the same stock. Orders lock the stock row before the account row, so those ten orders were already queued behind the stock lock. I changed the test to use ten different stocks, one order each. Now removing the account lock fails with `expected: 5 but was: 10`.
 
+> **The server froze for 30 seconds once more than 16 requests came in at once.** A thread dump showed ten requests, each holding one of the ten pool connections, all waiting for a second connection inside `TradeExecutedPublisher.onTrade`. That listener runs after commit and opens a `REQUIRES_NEW` transaction while the order transaction has not returned its connection yet. I moved publishing to a single outbox thread (`OutboxConfig`), so the request thread returns its connection right after commit. `ConnectionPoolTest` shrinks the pool to 2 connections and fires 40 trades from 8 threads; it fails with `CannotCreateTransactionException` before the fix and passes after.
+
+## Load test
+
+One M2 Pro laptop running the server, PostgreSQL, Redis and Kafka, 5,000 one-share orders over 10 stocks, half of them trading immediately, three runs each (`loadtest/LoadTest.java`, 2026-12-16).
+
+| Concurrent requests | Before the fix | After the fix |
+| --- | --- | --- |
+| 8 | 843-871 orders/s, p95 18 ms | 1,358-1,434 orders/s, p95 9.1-9.6 ms |
+| 16 | froze for 30 s, then failed | 1,514-1,577 orders/s, p95 15 ms |
+| 50 | 126 orders in one minute | 1,489-1,616 orders/s, p95 41-52 ms, 0 failures |
+
+Part of the speedup comes from taking the Kafka send out of the request. The cost is that notices lag: the single outbox thread sends about 125 per second.
+
 ## Not done yet
 
 - Shares bought today cannot be sold before settlement, and sale proceeds cannot be reused before settlement (real brokers allow both).
-- A Kafka notice can be lost if the server dies right after commit. The outbox pattern would fix this; I have not tried it yet.
+- Notices lag under load. One outbox thread sends about 125 per second; unsent rows are retried every 2 seconds, so nothing is lost, but a burst of trades takes a while to drain. Running several server instances is not handled.
 - Two accounts trading across different stocks could lock each other in opposite order. I have not reproduced a deadlock yet.
 - Weekends only, no public holidays. Schema comes from `ddl-auto: update`, no migrations.
 

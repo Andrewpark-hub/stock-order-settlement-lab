@@ -335,7 +335,9 @@ class OrderFlowTest {
         long buyer = openAccount("alice", 10_000_000);
         order(s, sym, "SELL", 71_000, 5);
         order(buyer, sym, "BUY", 71_000, 5);
-        mvc.perform(get("/stocks/" + sym + "/orderbook")).andExpect(jsonPath("$.lastPrice").value(71_000));
+        // 현재가는 outbox 스레드가 따로 올리니까 잠깐 기다린다
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                mvc.perform(get("/stocks/" + sym + "/orderbook")).andExpect(jsonPath("$.lastPrice").value(71_000)));
     }
 
     // ---------- Kafka ----------
@@ -432,9 +434,12 @@ class OrderFlowTest {
                 .filter(e -> sym.equals(e.getSymbol()))
                 .toList();
         assertThat(list).hasSize(1);
-        OutboxEvent row = outbox.findByExecutionId(list.get(0).getId()).orElseThrow();
-        assertThat(row.isPublished()).isTrue();
-        assertThat(row.getPublishedAt()).isNotNull();
+        // 발행은 outbox 스레드가 따로 하니까 잠깐 기다린다
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            OutboxEvent row = outbox.findByExecutionId(list.get(0).getId()).orElseThrow();
+            assertThat(row.isPublished()).isTrue();
+            assertThat(row.getPublishedAt()).isNotNull();
+        });
     }
 
     @Test

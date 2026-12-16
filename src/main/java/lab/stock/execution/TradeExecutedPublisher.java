@@ -7,6 +7,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.scheduling.annotation.Async;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
@@ -16,6 +17,11 @@ import org.springframework.transaction.event.TransactionalEventListener;
 
 // 주문 트랜잭션과 함께 저장된 아웃박스 행을 커밋 뒤에 Redis·Kafka 로 내보낸다.
 // 커밋 직후 서버가 죽거나 브로커가 잠깐 끊겨도 published=false 행을 주기적으로 다시 보낸다.
+//
+// 보내는 일은 주문을 받은 스레드가 아니라 outbox 스레드 하나가 한다.
+// 처음엔 주문 스레드에서 바로 보냈는데, 커밋 뒤에도 주문 트랜잭션의 커넥션을 아직 쥔 채로
+// 새 트랜잭션을 열어서 커넥션을 하나 더 잡았다. 동시 주문이 커넥션 수(10개)를 넘으면
+// 모든 요청이 두 번째 커넥션을 기다리며 30초씩 멈췄다 (ConnectionPoolTest).
 @Component
 public class TradeExecutedPublisher {
 
@@ -34,6 +40,8 @@ public class TradeExecutedPublisher {
         this.kafka = kafka;
     }
 
+    // outbox 스레드에는 원래 트랜잭션이 없어서 REQUIRES_NEW 로 새로 연다 (스프링이 이 리스너에는 이것만 허용한다)
+    @Async(OutboxConfig.EXECUTOR)
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void onTrade(TradeExecuted event) {
