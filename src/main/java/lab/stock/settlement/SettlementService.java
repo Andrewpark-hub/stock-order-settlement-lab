@@ -44,8 +44,10 @@ public class SettlementService {
             accountService.lockHolding(e.getBuyAccountId(), e.getSymbol()).add(e.getQuantity());
 
             // 매도자: 묶어 둔 주식이 나가고 돈이 들어온다
-            accountService.lockHolding(e.getSellAccountId(), e.getSymbol()).deliverFromHold(e.getQuantity());
+            // 주문과 같은 순서(계좌 → 보유 주식)로 잠근다. 처음엔 보유 주식을 먼저 잠가서
+            // 같은 매도자가 결제 중에 매도 주문을 내면 서로 상대 잠금을 기다리다 데드락이 났다 (DeadlockTest).
             accounts.findForUpdate(e.getSellAccountId()).orElseThrow().deposit(amount);
+            accountService.lockHolding(e.getSellAccountId(), e.getSymbol()).deliverFromHold(e.getQuantity());
 
             e.markSettled();
             String detail = "execution=" + e.getId() + " " + e.getSymbol() + " " + e.getQuantity()

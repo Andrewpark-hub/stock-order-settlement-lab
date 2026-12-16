@@ -23,7 +23,8 @@ import lab.stock.stock.StockRepository;
 import lab.stock.web.ApiException;
 
 // 주문 접수, 매칭, 정정, 취소.
-// 잠금 순서는 항상 종목 → 주문한 계좌 → 상대 계좌. 종목 행을 잠그니까 같은 종목은 한 번에 하나씩만 매칭된다.
+// 잠금 순서는 항상 종목 → 계좌 → 보유 주식. 종목 행을 잠그니까 같은 종목은 한 번에 하나씩만 매칭된다.
+// 매칭할 때 상대 계좌는 잠그지 않는다 (상대 돈과 주식은 결제일에 움직인다). 결제도 계좌 → 보유 주식 순서를 지킨다.
 @Service
 public class OrderService {
 
