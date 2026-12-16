@@ -6,10 +6,10 @@
 ![Redis](https://img.shields.io/badge/Redis-7-DC382D?style=flat-square&logo=redis&logoColor=white)
 ![Kafka](https://img.shields.io/badge/Kafka-3.9-231F20?style=flat-square&logo=apachekafka)
 ![Docker](https://img.shields.io/badge/Docker-Testcontainers-2496ED?style=flat-square&logo=docker&logoColor=white)
-![Tests](https://img.shields.io/badge/JUnit%20tests-23%20passed-2ea44f?style=flat-square)
+![Tests](https://img.shields.io/badge/JUnit%20tests-25%20passed-2ea44f?style=flat-square)
 ![Level](https://img.shields.io/badge/scope-learning%20lab-orange?style=flat-square)
 
-요즘 레포가 거의 다 스테이블코인이었습니다. [KRWS](https://github.com/Andrewpark-hub/krw-stablecoin-lab)에 단계를 하나씩 쌓고, 동결 권한으로 논문을 쓰다 보니 두 달 동안 Solidity만 만졌습니다. 그러다 보니 다른 것도 해 보고 싶어졌습니다. 증권사 IT로 가고 싶은데 정작 증권사 시스템의 제일 기본인 "주문이 들어와서 체결되고 돈이 오가는 과정"은 한 번도 코드로 짜 본 적이 없었거든요. 그래서 이번엔 블록체인 없이 **주문 접수, 호가창 매칭, 정정과 취소, T+2 결제**까지 Spring Boot로 만들어 봤습니다. DB는 PostgreSQL, 현재가와 중복 주문 막기는 Redis, 체결 통보는 Kafka로 보내고, 테스트는 Testcontainers로 이 셋을 진짜 Docker 컨테이너로 띄워서 돌립니다. JUnit 테스트 23개가 통과합니다.
+요즘 레포가 거의 다 스테이블코인이었습니다. [KRWS](https://github.com/Andrewpark-hub/krw-stablecoin-lab)에 단계를 하나씩 쌓고, 동결 권한으로 논문을 쓰다 보니 두 달 동안 Solidity만 만졌습니다. 그러다 보니 다른 것도 해 보고 싶어졌습니다. 증권사 IT로 가고 싶은데 정작 증권사 시스템의 제일 기본인 "주문이 들어와서 체결되고 돈이 오가는 과정"은 한 번도 코드로 짜 본 적이 없었거든요. 그래서 이번엔 블록체인 없이 **주문 접수, 호가창 매칭, 정정과 취소, T+2 결제**까지 Spring Boot로 만들어 봤습니다. DB는 PostgreSQL, 현재가와 중복 주문 막기는 Redis, 체결 통보는 Outbox 패턴을 거쳐 Kafka로 보내고, 테스트는 Testcontainers로 이 셋을 진짜 Docker 컨테이너로 띄워서 돌립니다. JUnit 테스트 25개가 통과합니다.
 
 > ⚠️ 이 저장소는 **학습용**입니다. 로그인이 없어서 누구나 아무 계좌로 주문하고 남의 주문을 취소할 수 있고, 수수료와 세금도 없습니다. 실제 거래소 규칙(호가 단위, 상하한가, 시장가 주문)도 빠져 있습니다. 어떤 코드도 프로덕션용이 아닙니다.
 
