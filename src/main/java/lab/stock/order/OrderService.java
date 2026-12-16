@@ -15,6 +15,8 @@ import lab.stock.account.Holding;
 import lab.stock.audit.AuditLogger;
 import lab.stock.execution.Execution;
 import lab.stock.execution.ExecutionRepository;
+import lab.stock.execution.OutboxEvent;
+import lab.stock.execution.OutboxEventRepository;
 import lab.stock.execution.TradeExecuted;
 import lab.stock.settlement.BusinessDays;
 import lab.stock.stock.StockRepository;
@@ -30,18 +32,20 @@ public class OrderService {
     private final AccountRepository accounts;
     private final AccountService accountService;
     private final ExecutionRepository executions;
+    private final OutboxEventRepository outbox;
     private final AuditLogger audit;
     private final ApplicationEventPublisher events;
     private final Clock clock;
 
     public OrderService(OrderRepository orders, StockRepository stocks, AccountRepository accounts,
-                        AccountService accountService, ExecutionRepository executions, AuditLogger audit,
-                        ApplicationEventPublisher events, Clock clock) {
+                        AccountService accountService, ExecutionRepository executions, OutboxEventRepository outbox,
+                        AuditLogger audit, ApplicationEventPublisher events, Clock clock) {
         this.orders = orders;
         this.stocks = stocks;
         this.accounts = accounts;
         this.accountService = accountService;
         this.executions = executions;
+        this.outbox = outbox;
         this.audit = audit;
         this.events = events;
         this.clock = clock;
@@ -187,7 +191,8 @@ public class OrderService {
                     + " settle=" + e.getSettlementDate();
             audit.log(buy.getAccountId(), "TRADE_EXECUTED", "BUY order=" + buy.getId() + " " + detail);
             audit.log(sell.getAccountId(), "TRADE_EXECUTED", "SELL order=" + sell.getId() + " " + detail);
-            events.publishEvent(new TradeExecuted(e.getId(), taker.getSymbol(), price));
+            OutboxEvent row = outbox.save(new OutboxEvent(e.getId(), taker.getSymbol(), price));
+            events.publishEvent(new TradeExecuted(row.getId(), e.getId(), taker.getSymbol(), price));
         }
     }
 

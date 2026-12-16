@@ -10,6 +10,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -29,6 +30,11 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
+import lab.stock.execution.Execution;
+import lab.stock.execution.ExecutionRepository;
+import lab.stock.execution.OutboxEvent;
+import lab.stock.execution.OutboxEventRepository;
+import lab.stock.execution.TradeExecutedPublisher;
 import lab.stock.order.OrderService;
 import lab.stock.order.OrderSide;
 import lab.stock.web.ApiException;
@@ -46,6 +52,15 @@ class OrderFlowTest {
 
     @Autowired
     OrderService orderService;
+
+    @Autowired
+    ExecutionRepository executions;
+
+    @Autowired
+    OutboxEventRepository outbox;
+
+    @Autowired
+    TradeExecutedPublisher publisher;
 
     // ---------- 계좌와 주문 가능 금액·수량 ----------
 
@@ -401,6 +416,55 @@ class OrderFlowTest {
         mvc.perform(get("/accounts/" + buyer))
                 .andExpect(jsonPath("$.cashOnHold").value(500_000))
                 .andExpect(jsonPath("$.availableCash").value(0));
+    }
+
+    // ---------- 아웃박스 ----------
+
+    @Test
+    void outbox_savesAndMarksPublishedOnTrade() throws Exception {
+        String sym = newStock();
+        long seller = seller(sym, 5);
+        long buyer = openAccount("alice", 1_000_000);
+        order(seller, sym, "SELL", 70_000, 5).andExpect(status().isCreated());
+        order(buyer, sym, "BUY", 70_000, 5).andExpect(status().isCreated());
+
+        List<Execution> list = executions.findAll().stream()
+                .filter(e -> sym.equals(e.getSymbol()))
+                .toList();
+        assertThat(list).hasSize(1);
+        OutboxEvent row = outbox.findByExecutionId(list.get(0).getId()).orElseThrow();
+        assertThat(row.isPublished()).isTrue();
+        assertThat(row.getPublishedAt()).isNotNull();
+    }
+
+    @Test
+    void outbox_republishesUnpublishedEventAfterCrash() throws Exception {
+        String sym = newStock();
+        long buyer = openAccount("alice", 1_000_000);
+        long seller = seller(sym, 5);
+
+        // 커밋 직후 서버가 죽어 메모리 이벤트가 유실된 상태를 DB 행으로 재현
+        Execution e = executions.save(new Execution(sym, 1L, 2L, buyer, seller, 75_000, 3,
+                LocalDate.of(2026, 12, 8), LocalDate.of(2026, 12, 10)));
+        OutboxEvent pending = outbox.save(new OutboxEvent(e.getId(), sym, 75_000));
+        assertThat(pending.isPublished()).isFalse();
+
+        int sent = publisher.publishPending();
+        assertThat(sent).isGreaterThanOrEqualTo(1);
+        assertThat(outbox.findById(pending.getId()).orElseThrow().isPublished()).isTrue();
+
+        mvc.perform(get("/stocks/" + sym + "/orderbook"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.lastPrice").value(75_000));
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            mvc.perform(get("/accounts/" + buyer + "/notices"))
+                    .andExpect(jsonPath("$.length()").value(1));
+            mvc.perform(get("/accounts/" + seller + "/notices"))
+                    .andExpect(jsonPath("$.length()").value(1));
+        });
+
+        // 이미 발행된 행은 다시 보내지 않는다
+        assertThat(publisher.publishPending()).isEqualTo(0);
     }
 
     // ---------- 도우미 ----------
