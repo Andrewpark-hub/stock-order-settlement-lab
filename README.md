@@ -6,7 +6,7 @@
 ![Redis](https://img.shields.io/badge/Redis-7-DC382D?style=flat-square&logo=redis&logoColor=white)
 ![Kafka](https://img.shields.io/badge/Kafka-3.9-231F20?style=flat-square&logo=apachekafka)
 ![Docker](https://img.shields.io/badge/Docker-Testcontainers-2496ED?style=flat-square&logo=docker&logoColor=white)
-![Tests](https://img.shields.io/badge/JUnit%20tests-27%20passed-2ea44f?style=flat-square)
+[![JUnit tests](https://github.com/Andrewpark-hub/stock-order-settlement-lab/actions/workflows/test.yml/badge.svg)](https://github.com/Andrewpark-hub/stock-order-settlement-lab/actions/workflows/test.yml)
 ![Level](https://img.shields.io/badge/scope-learning%20lab-orange?style=flat-square)
 
 요즘 레포가 거의 다 스테이블코인이었습니다. [KRWS](https://github.com/Andrewpark-hub/krw-stablecoin-lab)에 단계를 하나씩 쌓고, 동결 권한으로 논문을 쓰다 보니 두 달 동안 Solidity만 만졌습니다. 그러다 보니 다른 것도 해 보고 싶어졌습니다. 증권사 IT로 가고 싶은데 정작 증권사 시스템의 제일 기본인 "주문이 들어와서 체결되고 돈이 오가는 과정"은 한 번도 코드로 짜 본 적이 없었거든요. 그래서 이번엔 블록체인 없이 **주문 접수, 호가창 매칭, 정정과 취소, T+2 결제**까지 Spring Boot로 만들어 봤습니다. DB는 PostgreSQL, 현재가와 중복 주문 막기는 Redis, 체결 통보는 Outbox 패턴을 거쳐 Kafka로 보내고, 테스트는 Testcontainers로 이 셋을 진짜 Docker 컨테이너로 띄워서 돌립니다. JUnit 테스트 27개가 통과합니다.
@@ -110,6 +110,7 @@ sequenceDiagram
 | 테스트 | JUnit 5, MockMvc, AssertJ, Awaitility, Testcontainers 2.0.5 (PostgreSQL, Redis, Kafka 컨테이너) |
 | 실행 환경 | Docker Compose (PostgreSQL, Redis, Kafka KRaft 단일 노드) |
 | 빌드 | Gradle 9.8.2 (wrapper 포함) |
+| 자동 테스트 | GitHub Actions. main에 push할 때와 PR을 올릴 때마다 `./gradlew test`를 돌린다 |
 
 금액은 원 단위 `long`으로 다룹니다. 원화는 소수점이 없어서 `BigDecimal`까지는 안 썼고, `가격 × 수량`은 `Math.multiplyExact`로 넘치면 예외가 나게 했습니다.
 
@@ -192,6 +193,8 @@ sh loadtest/reset.sh   # 다음 측정 전에 표 비우기
 ./gradlew test
 ```
 
+같은 명령을 GitHub Actions에서도 돌립니다. main에 push하거나 PR을 올리면 [`.github/workflows/test.yml`](.github/workflows/test.yml)이 GitHub가 빌려주는 Ubuntu 서버에서 테스트를 돌리고, 맨 위의 JUnit tests 배지에 main의 마지막 결과가 나옵니다.
+
 ```bash
 # 1. 인프라
 docker compose up -d
@@ -255,6 +258,7 @@ src/test/java/lab/stock
 ├── DeadlockTest.java              # 1개, 결제 중에 같은 매도자가 매도 주문
 └── BusinessDaysTest.java          # 2개
 loadtest/                          # 부하 측정 (LoadTest.java, reset.sh)
+.github/workflows/test.yml         # main push와 PR마다 ./gradlew test
 docker-compose.yml
 ```
 
@@ -316,6 +320,8 @@ Part of the speedup comes from taking the Kafka send out of the request. The cos
 docker compose up -d
 ./gradlew bootRun
 ```
+
+GitHub Actions runs the same `./gradlew test` on every push to main and on every pull request (`.github/workflows/test.yml`). The JUnit tests badge at the top shows the latest result on main.
 
 The curl walkthrough with real outputs is in the Korean section above.
 
