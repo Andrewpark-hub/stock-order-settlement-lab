@@ -9,7 +9,7 @@
 [![JUnit tests](https://github.com/Andrewpark-hub/stock-order-settlement-lab/actions/workflows/test.yml/badge.svg)](https://github.com/Andrewpark-hub/stock-order-settlement-lab/actions/workflows/test.yml)
 ![Level](https://img.shields.io/badge/scope-learning%20lab-orange?style=flat-square)
 
-요즘 레포가 거의 다 스테이블코인이었습니다. [KRWS](https://github.com/Andrewpark-hub/krw-stablecoin-lab)에 단계를 하나씩 쌓고, 동결 권한으로 논문을 쓰다 보니 두 달 동안 Solidity만 만졌습니다. 그러다 보니 다른 것도 해 보고 싶어졌습니다. 증권사 IT로 가고 싶은데 정작 증권사 시스템의 제일 기본인 "주문이 들어와서 체결되고 돈이 오가는 과정"은 한 번도 코드로 짜 본 적이 없었거든요. 그래서 이번엔 블록체인 없이 **주문 접수, 호가창 매칭, 정정과 취소, T+2 결제**까지 Spring Boot로 만들어 봤습니다. DB는 PostgreSQL, 현재가와 중복 주문 막기는 Redis, 체결 통보는 Outbox 패턴을 거쳐 Kafka로 보내고, 테스트는 Testcontainers로 이 셋을 진짜 Docker 컨테이너로 띄워서 돌립니다. JUnit 테스트 27개가 통과합니다.
+요즘 레포가 거의 다 스테이블코인이었습니다. [KRWS](https://github.com/Andrewpark-hub/krw-stablecoin-lab)에 단계를 하나씩 쌓고, 동결 권한으로 논문을 쓰다 보니 두 달 동안 Solidity만 만졌습니다. 그러다 보니 다른 것도 해 보고 싶어졌습니다. 증권사 IT로 가고 싶은데 정작 증권사 시스템의 제일 기본인 "주문이 들어와서 체결되고 돈이 오가는 과정"은 한 번도 코드로 짜 본 적이 없었거든요. 그래서 이번엔 블록체인 없이 **주문 접수, 호가창 매칭, 정정과 취소, T+2 결제**까지 Spring Boot로 만들어 봤습니다. DB는 PostgreSQL, 현재가와 중복 주문 막기는 Redis, 체결 통보는 Outbox 패턴을 거쳐 Kafka로 보내고, 테스트는 Testcontainers로 이 셋을 진짜 Docker 컨테이너로 띄워서 돌립니다. JUnit 테스트 28개가 통과합니다.
 
 > ⚠️ 이 저장소는 **학습용**입니다. 로그인이 없어서 누구나 아무 계좌로 주문하고 남의 주문을 취소할 수 있고, 수수료와 세금도 없습니다. 실제 거래소 규칙(호가 단위, 상하한가, 시장가 주문)도 빠져 있습니다. 어떤 코드도 프로덕션용이 아닙니다.
 
@@ -175,7 +175,7 @@ sh loadtest/reset.sh   # 다음 측정 전에 표 비우기
 
 - **결제 전 주식과 돈을 못 쓴다.** 실제 증권사는 오늘 산 주식을 결제 전에 팔 수 있고, 판 돈(D+2 예수금)으로 바로 다른 주식을 살 수 있다. 여기서는 결제가 끝나야 쓸 수 있다.
 - **통보를 묶어 보내면서 주문 처리량이 줄었다.** 동시 8개 기준 10% 안팎이다. 100건 중 일부만 실패하면 실패한 행은 2초 뒤에 다시 보내는데, 그 사이 뒤의 체결이 먼저 나갈 수 있다.
-- **서버를 여러 대 띄우는 경우는 생각 안 했다.** 아웃박스 재전송이 서버마다 돌면 같은 통보를 여러 번 보낼 수 있다(컨슈머가 중복은 건너뛴다). 분산 락은 없다.
+- **서버를 두 대 띄우면 같은 체결 통보가 Kafka로 두 번 나간다.** 전송기 둘이 `publishPending()`을 동시에 부르게 하고 안 나간 통보를 1건씩 100번 보내 보니 100번 모두 두 번씩 나갔다(맥북 M2 Pro, 세 번 돌려 세 번 다, 2026-12-29, `DuplicateNoticeTest`). 안 나간 행을 읽을 때 잠그지 않아서 둘 다 같은 행을 읽는다. 일부러 동시에 부른 값이라 실제로 이만큼 자주 겹친다는 뜻은 아니다. 컨슈머가 이미 만든 통보는 건너뛰어서 고객 통보는 한 번씩만 생겼다. 아직 고치지 않았다.
 - **데드락이 나면 다시 시도하지 않는다.** 결제와 매도 주문 사이의 데드락은 잠금 순서를 맞춰 없앴지만, 다른 곳에서 데드락이 나면 PostgreSQL이 하나를 끊고 그 요청은 그대로 실패한다.
 - 영업일 계산은 주말만 건너뛰고 공휴일은 모른다.
 - 수수료, 증권거래세, 호가 단위, 상하한가, 시장가 주문이 없다.
@@ -256,6 +256,7 @@ src/test/java/lab/stock
 ├── OrderFlowTest.java             # 23개
 ├── ConnectionPoolTest.java        # 1개, 커넥션 2개로 체결 40건 동시에
 ├── DeadlockTest.java              # 1개, 결제 중에 같은 매도자가 매도 주문
+├── DuplicateNoticeTest.java       # 1개, 전송기 둘이 같은 통보를 동시에 보내기
 └── BusinessDaysTest.java          # 2개
 loadtest/                          # 부하 측정 (LoadTest.java, reset.sh)
 .github/workflows/test.yml         # main push와 PR마다 ./gradlew test
@@ -276,7 +277,7 @@ docker-compose.yml
 
 # Building a stock order, matching and settlement backend with Spring (English)
 
-Almost all of my recent repos were about stablecoins. I kept adding stages to [KRWS](https://github.com/Andrewpark-hub/krw-stablecoin-lab) and wrote a paper on freeze powers, so for two months I only touched Solidity. I wanted to try something different. I want to work in securities IT, but I had never coded the most basic part of a brokerage: an order comes in, gets matched, and money and shares change hands. So this time there is no blockchain. It is **order entry, order book matching, modify and cancel, and T+2 settlement** in Spring Boot. PostgreSQL is the database, Redis holds the last price and blocks duplicate orders, Kafka carries trade notices, and the tests run all three as real Docker containers with Testcontainers. 27 JUnit tests pass.
+Almost all of my recent repos were about stablecoins. I kept adding stages to [KRWS](https://github.com/Andrewpark-hub/krw-stablecoin-lab) and wrote a paper on freeze powers, so for two months I only touched Solidity. I wanted to try something different. I want to work in securities IT, but I had never coded the most basic part of a brokerage: an order comes in, gets matched, and money and shares change hands. So this time there is no blockchain. It is **order entry, order book matching, modify and cancel, and T+2 settlement** in Spring Boot. PostgreSQL is the database, Redis holds the last price and blocks duplicate orders, Kafka carries trade notices, and the tests run all three as real Docker containers with Testcontainers. 28 JUnit tests pass.
 
 > ⚠️ **Learning project.** There is no login, so anyone can trade from any account. No fees, no taxes, no tick sizes, no price limits, no market orders. Not production code.
 
@@ -309,7 +310,8 @@ Part of the speedup comes from taking the Kafka send out of the request. The cos
 ## Not done yet
 
 - Shares bought today cannot be sold before settlement, and sale proceeds cannot be reused before settlement (real brokers allow both).
-- Batching notices costs about 10% of order throughput. If part of a batch fails, those rows are retried 2 seconds later and a later trade may go out first. Running several server instances is not handled.
+- Batching notices costs about 10% of order throughput. If part of a batch fails, those rows are retried 2 seconds later and a later trade may go out first.
+- With two servers, the same trade notice goes to Kafka twice. When two senders call `publishPending()` at the same moment with one unsent notice, it was sent twice in 100 of 100 rounds, in three out of three runs (M2 Pro laptop, 2026-12-29, `DuplicateNoticeTest`). Neither sender locks the row it reads. The calls are timed to overlap on purpose, so this is not how often it would happen in practice. The consumer skips notices it already made, so each customer still got one. Not fixed yet.
 - A deadlock anywhere else is not retried; PostgreSQL aborts one request and it fails.
 - Weekends only, no public holidays. Schema comes from `ddl-auto: update`, no migrations.
 
